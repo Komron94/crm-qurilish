@@ -1,0 +1,18 @@
+services:
+  migrate:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile.dev
+    image: construction-crm:dev
+    volumes:
+      - ./backend/app:/app/app
+      - ./backend/alembic:/app/alembic
+  app:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile.dev
+    image: construction-crm:dev
+    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8001", "--reload"]
+    volumes:
+      - ./backend/app:/app/app
+      - ./backend/alembic:/app/alembic

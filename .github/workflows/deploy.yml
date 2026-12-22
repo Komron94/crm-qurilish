@@ -1,0 +1,104 @@
+name: Test, build and deploy
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      deploy:
+        description: Deploy the tested commit through the configured broker
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: production-deploy
+  cancel-in-progress: false
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: test
+          POSTGRES_PASSWORD: test
+          POSTGRES_DB: course_crm_test
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U test -d course_crm_test"
+          --health-interval 5s --health-timeout 5s --health-retries 12
+    defaults:
+      run:
+        working-directory: backend
+    env:
+      DATABASE_URL: postgresql+psycopg://test:test@localhost:5432/course_crm_test
+      TEST_DATABASE_URL: postgresql+psycopg://test:test@localhost:5432/course_crm_test
+      JWT_SECRET: test-secret-0123456789-abcdefghijklmnopqrstuvwxyz-123456789
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.13.7"
+      - run: uv sync --locked
+      - run: uv run ruff check app tests
+      - run: uv run alembic upgrade head
+      - run: uv run pytest -q
+
+  build:
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      image: ${{ steps.image.outputs.name }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: image
+        env:
+          REPOSITORY: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: echo "name=ghcr.io/${REPOSITORY,,}:${SHA}" >> "$GITHUB_OUTPUT"
+      - uses: docker/login-action@v3
+        if: github.event_name != 'pull_request'
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@v6
+        with:
+          context: backend
+          push: ${{ github.event_name != 'pull_request' }}
+          tags: ${{ steps.image.outputs.name }}
+
+  deploy:
+    needs: build
+    if: github.event_name == 'workflow_dispatch' && inputs.deploy
+    runs-on: ubuntu-latest
+    environment: production
+    timeout-minutes: 30
+    steps:
+      - name: Deploy through the project broker
+        env:
+          SDP_SSH_KEY: ${{ secrets.SDP_SSH_KEY }}
+          SDP_KNOWN_HOSTS: ${{ secrets.SDP_KNOWN_HOSTS }}
+          SDP_HOST: ${{ secrets.SDP_HOST }}
+          SDP_USER: ${{ secrets.SDP_USER }}
+          SDP_PORT: ${{ secrets.SDP_PORT }}
+        run: |
+          set -euo pipefail
+          : "${SDP_SSH_KEY:?SDP_SSH_KEY is required}"
+          : "${SDP_KNOWN_HOSTS:?SDP_KNOWN_HOSTS is required}"
+          : "${SDP_HOST:?SDP_HOST is required}"
+          : "${SDP_USER:?SDP_USER is required}"
+          install -d -m 700 ~/.ssh
+          printf '%s\n' "$SDP_SSH_KEY" > ~/.ssh/sdp_deploy
+          chmod 600 ~/.ssh/sdp_deploy
+          printf '%s\n' "$SDP_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          ssh -i ~/.ssh/sdp_deploy -o BatchMode=yes -o StrictHostKeyChecking=yes \
+            -o ServerAliveInterval=30 -p "${SDP_PORT:-22}" \
+            "$SDP_USER@$SDP_HOST" "deploy $GITHUB_SHA"

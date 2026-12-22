@@ -1,0 +1,43 @@
+services:
+  db:
+    image: postgres:16
+    environment:
+      POSTGRES_DB: crm_course_v3
+      POSTGRES_USER: crm_owner
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+    restart: unless-stopped
+
+  migrate:
+    build: ./backend
+    image: ${APP_IMAGE:-construction-crm:local}
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql+psycopg://crm_owner:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@db:5432/crm_course_v3
+    command: ["alembic", "upgrade", "head"]
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: "no"
+
+  app:
+    build: ./backend
+    image: ${APP_IMAGE:-construction-crm:local}
+    env_file: .env
+    environment:
+      DATABASE_URL: ${APP_DATABASE_URL:-postgresql+psycopg://crm_owner:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@db:5432/crm_course_v3}
+    ports:
+      - "127.0.0.1:8001:8001"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
+volumes:
+  postgres_data:
